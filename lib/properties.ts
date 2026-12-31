@@ -1,19 +1,19 @@
 import { randomUUID } from "node:crypto";
-import type { SQLInputValue } from "node:sqlite";
-import { getDb, transaction } from "@/lib/db";
+import type { InStatement, InValue } from "@libsql/client";
+import { getDb } from "@/lib/db";
 import { HttpError, invalid } from "@/lib/http";
-import { deleteUploads, saveUploads } from "@/lib/uploads";
+import { deleteUploads, isUpload } from "@/lib/uploads";
 import {
   AdminProperty, Paginated, Property, PROPERTY_STATUSES, PropertyImage, PropertyStatus,
 } from "@/utils/property";
 import { propertySchema } from "@/utils/property-schema";
 
-type Row = Record<string, SQLInputValue>;
+type Row = Record<string, InValue>;
 type ImageRow = { id: number; property_id: string; image_url: string; is_cover: number; order: number };
 
 interface Condition {
   sql: string;
-  values: SQLInputValue[];
+  values: InValue[];
 }
 
 /** Transaksi sudah selesai: tidak tampil di galeri publik kecuali diminta lewat filter status. */
@@ -27,6 +27,12 @@ const SORTS: Record<string, string> = {
   name_asc: "name COLLATE NOCASE",
   name_desc: "name COLLATE NOCASE DESC",
 };
+
+const MAX_NEW_IMAGES = 20;
+
+async function query(sql: string, args: InValue[] = []): Promise<Row[]> {
+  return (await (await getDb()).execute({ sql, args })).rows as unknown as Row[];
+}
 
 const isExternal = (url: string) => /^https?:\/\//.test(url);
 const toBoolean = (value: unknown) => ["1", "true"].includes(String(value));
@@ -65,14 +71,15 @@ function toAdmin(row: Row, images: ImageRow[]): AdminProperty {
   } as AdminProperty;
 }
 
-function imagesOf(ids: SQLInputValue[]): ImageRow[] {
-  return getDb()
-    .prepare(`SELECT * FROM property_images WHERE property_id IN (${ids.map(() => "?").join()}) ORDER BY "order", id`)
-    .all(...ids) as unknown as ImageRow[];
+async function imagesOf(ids: InValue[]): Promise<ImageRow[]> {
+  if (!ids.length) return [];
+  const marks = ids.map(() => "?").join();
+  const rows = await query(`SELECT * FROM property_images WHERE property_id IN (${marks}) ORDER BY "order", id`, ids);
+  return rows as unknown as ImageRow[];
 }
 
-function withImages<T>(rows: Row[], map: (row: Row, images: ImageRow[]) => T): T[] {
-  const images = imagesOf(rows.map((row) => row.id));
+async function withImages<T>(rows: Row[], map: (row: Row, images: ImageRow[]) => T): Promise<T[]> {
+  const images = await imagesOf(rows.map((row) => row.id));
   return rows.map((row) => map(row, images.filter((image) => image.property_id === row.id)));
 }
 
@@ -84,7 +91,7 @@ const where = (conditions: Condition[]) => ({
 /** Filter yang dipakai bersama oleh halaman publik dan admin. */
 function filters(params: URLSearchParams): Condition[] {
   const conditions: Condition[] = [];
-  const add = (sql: string, ...values: SQLInputValue[]) => conditions.push({ sql, values });
+  const add = (sql: string, ...values: InValue[]) => conditions.push({ sql, values });
 
   const search = params.get("search")?.trim();
   if (search) {
@@ -119,20 +126,16 @@ function publicFilters(params: URLSearchParams): Condition[] {
   return [...visible, ...filters(params)];
 }
 
-function paginate<T>(
+async function paginate<T>(
   conditions: Condition[],
   params: URLSearchParams,
   { perPage, maxPerPage }: { perPage: number; maxPerPage: number },
   map: (row: Row, images: ImageRow[]) => T,
-): Paginated<T> & { per_page: number } {
-  const db = getDb();
+): Promise<Paginated<T> & { per_page: number }> {
   const integer = (key: string, fallback: number) => {
     const value = params.get(key);
     return value && Number.isSafeInteger(Number(value)) ? Number(value) : fallback;
   };
-
-  const { sql, values } = where(conditions);
-  const { total } = db.prepare(`SELECT count(*) AS total FROM properties WHERE ${sql}`).get(...values) as { total: number };
 
   const size = Math.min(Math.max(integer("per_page", perPage), 1), maxPerPage);
   const page = Math.min(Math.max(integer("page", 1), 1), 1_000_000);
@@ -140,12 +143,19 @@ function paginate<T>(
   const sort = params.get("sort") ?? "";
   const order = Object.hasOwn(SORTS, sort) ? SORTS[sort] : SORTS.latest;
 
-  const rows = db
-    .prepare(`SELECT * FROM properties WHERE ${sql} ORDER BY ${order}, id LIMIT ? OFFSET ?`)
-    .all(...values, size, offset);
+  const { sql, values } = where(conditions);
+  const [counted, found] = await (await getDb()).batch(
+    [
+      { sql: `SELECT count(*) AS total FROM properties WHERE ${sql}`, args: values },
+      { sql: `SELECT * FROM properties WHERE ${sql} ORDER BY ${order}, id LIMIT ? OFFSET ?`, args: [...values, size, offset] },
+    ],
+    "read",
+  );
+  const total = Number(counted.rows[0].total);
+  const rows = found.rows as unknown as Row[];
 
   return {
-    data: withImages(rows as Row[], map),
+    data: await withImages(rows, map),
     total,
     per_page: size,
     current_page: page,
@@ -158,28 +168,26 @@ function paginate<T>(
 export const listPublic = (params: URLSearchParams) =>
   paginate(publicFilters(params), params, { perPage: 9, maxPerPage: 50 }, toPublic);
 
-export function findPublic(slug: string): Property | null {
-  const row = getDb()
-    .prepare("SELECT * FROM properties WHERE slug = ? AND is_published = 1 AND deleted_at IS NULL")
-    .get(slug) as Row | undefined;
-  return row ? toPublic(row, imagesOf([row.id])) : null;
+export async function findPublic(slug: string): Promise<Property | null> {
+  const [row] = await query(
+    "SELECT * FROM properties WHERE slug = ? AND is_published = 1 AND deleted_at IS NULL", [slug],
+  );
+  return row ? toPublic(row, await imagesOf([row.id])) : null;
 }
 
 /** Daftar kota untuk dropdown filter, mengikuti data yang tayang. */
-export function publicCities(): string[] {
+export async function publicCities(): Promise<string[]> {
   const { sql, values } = where(publicFilters(new URLSearchParams()));
-  return getDb()
-    .prepare(`SELECT DISTINCT city FROM properties WHERE ${sql} ORDER BY city`)
-    .all(...values)
-    .map((row) => row.city as string);
+  const rows = await query(`SELECT DISTINCT city FROM properties WHERE ${sql} ORDER BY city`, values);
+  return rows.map((row) => String(row.city));
 }
 
 /** Batas atas slider harga, mengikuti filter status, tipe, dan kota yang sedang dipilih. */
-export function publicMaxPrice(params: URLSearchParams): number {
+export async function publicMaxPrice(params: URLSearchParams): Promise<number> {
   const scope = new URLSearchParams(["status", "type", "city"].map((key) => [key, params.get(key) ?? ""]));
   const { sql, values } = where(publicFilters(scope));
-  const row = getDb().prepare(`SELECT max(price) AS max FROM properties WHERE ${sql}`).get(...values);
-  return (row?.max as number | null) ?? 0;
+  const [row] = await query(`SELECT max(price) AS max FROM properties WHERE ${sql}`, values);
+  return Number(row.max ?? 0);
 }
 
 export function listAdmin(params: URLSearchParams) {
@@ -190,53 +198,56 @@ export function listAdmin(params: URLSearchParams) {
   return paginate(conditions, params, { perPage: 10, maxPerPage: 100 }, toAdmin);
 }
 
-export function adminStats() {
-  const db = getDb();
-  const count = (condition: string) =>
-    (db.prepare(`SELECT count(*) AS total FROM properties WHERE ${condition}`).get() as { total: number }).total;
+export async function adminStats() {
   const countBy = (column: "status" | "type") =>
-    Object.fromEntries(
-      db
-        .prepare(`SELECT ${column} AS name, count(*) AS total FROM properties WHERE deleted_at IS NULL GROUP BY ${column}`)
-        .all()
-        .map((row) => [row.name, row.total]),
-    );
+    `SELECT ${column} AS name, count(*) AS total FROM properties WHERE deleted_at IS NULL GROUP BY ${column}`;
+
+  const [counts, byStatus, byType, cities] = await (await getDb()).batch(
+    [
+      `SELECT coalesce(sum(deleted_at IS NULL), 0) AS total,
+              coalesce(sum(deleted_at IS NULL AND is_published = 0), 0) AS drafts,
+              coalesce(sum(deleted_at IS NULL AND is_featured = 1), 0) AS featured,
+              coalesce(sum(deleted_at IS NOT NULL), 0) AS trashed
+       FROM properties`,
+      countBy("status"),
+      countBy("type"),
+      "SELECT DISTINCT city FROM properties WHERE deleted_at IS NULL ORDER BY city",
+    ],
+    "read",
+  );
 
   return {
-    total: count("deleted_at IS NULL"),
-    drafts: count("deleted_at IS NULL AND is_published = 0"),
-    featured: count("deleted_at IS NULL AND is_featured = 1"),
-    trashed: count("deleted_at IS NOT NULL"),
-    by_status: countBy("status"),
-    by_type: countBy("type"),
-    cities: db
-      .prepare("SELECT DISTINCT city FROM properties WHERE deleted_at IS NULL ORDER BY city")
-      .all()
-      .map((row) => row.city),
-    recent: listAdmin(new URLSearchParams({ per_page: "5" })).data,
+    ...counts.rows[0],
+    by_status: Object.fromEntries(byStatus.rows.map((row) => [row.name, row.total])),
+    by_type: Object.fromEntries(byType.rows.map((row) => [row.name, row.total])),
+    cities: cities.rows.map((row) => row.city),
+    recent: (await listAdmin(new URLSearchParams({ per_page: "5" }))).data,
   };
 }
 
-function findRow(id: string, trashed = false): Row {
-  const row = getDb()
-    .prepare(`SELECT * FROM properties WHERE id = ? AND deleted_at IS ${trashed ? "NOT NULL" : "NULL"}`)
-    .get(id) as Row | undefined;
+async function findRow(id: string, trashed = false): Promise<Row> {
+  const [row] = await query(
+    `SELECT * FROM properties WHERE id = ? AND deleted_at IS ${trashed ? "NOT NULL" : "NULL"}`, [id],
+  );
   if (!row) throw new HttpError(404, "Properti tidak ditemukan.");
   return row;
 }
 
-export const findAdmin = (id: string) => toAdmin(findRow(id), imagesOf([id]));
+export async function findAdmin(id: string): Promise<AdminProperty> {
+  return toAdmin(await findRow(id), await imagesOf([id]));
+}
 
 /* ---------- Mengubah ---------- */
 
-function uniqueSlug(name: string, id: string): string {
+async function uniqueSlug(name: string, id: string): Promise<string> {
   const base =
     name.normalize("NFKD").replace(/[\u0300-\u036f]/g, "").toLowerCase()
       .replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "") || "properti";
   // Termasuk yang ada di tempat sampah, karena slug unik di database
-  const taken = getDb().prepare("SELECT 1 FROM properties WHERE slug = ? AND id <> ?");
+  const rows = await query("SELECT slug FROM properties WHERE (slug = ? OR slug LIKE ?) AND id <> ?", [base, `${base}-%`, id]);
+  const taken = new Set(rows.map((row) => row.slug));
   let slug = base;
-  for (let i = 1; taken.get(slug, id); i++) slug = `${base}-${i}`;
+  for (let i = 1; taken.has(slug); i++) slug = `${base}-${i}`;
   return slug;
 }
 
@@ -267,76 +278,80 @@ function parseProperty(form: FormData): Row {
 
 /** Tambah (tanpa `id`) atau edit properti beserta fotonya. */
 export async function saveProperty(form: FormData, id?: string): Promise<AdminProperty> {
-  if (id) findRow(id);
+  const existing = id ? await findRow(id) : null;
   const data = parseProperty(form);
-  const files = await saveUploads(form.getAll("images[]"));
   const propertyId = id ?? randomUUID();
+  const images = await planImages(form, propertyId);
+
   const now = new Date().toISOString();
+  const row: Row = { ...data, updated_at: now };
+  if (existing?.name !== data.name) row.slug = await uniqueSlug(String(data.name), propertyId);
+  if (!existing) Object.assign(row, { id: propertyId, created_at: now });
 
-  let removed: ImageRow[];
-  try {
-    removed = transaction(() => {
-      const existing = id ? findRow(id) : null;
-      const row: Row = { ...data, updated_at: now };
-      if (existing?.name !== data.name) row.slug = uniqueSlug(String(data.name), propertyId);
-      if (!existing) Object.assign(row, { id: propertyId, created_at: now });
+  // Nama kolom berasal dari propertySchema dan kode di atas, bukan dari kiriman pengguna
+  const columns = Object.keys(row);
+  const save = existing
+    ? {
+        sql: `UPDATE properties SET ${columns.map((column) => `${column} = ?`).join()} WHERE id = ?`,
+        args: [...Object.values(row), propertyId],
+      }
+    : {
+        sql: `INSERT INTO properties (${columns.join()}) VALUES (${columns.map(() => "?").join()})`,
+        args: Object.values(row),
+      };
 
-      // Nama kolom berasal dari propertySchema dan kode di atas, bukan dari kiriman pengguna
-      const columns = Object.keys(row);
-      const sql = existing
-        ? `UPDATE properties SET ${columns.map((column) => `${column} = ?`).join()} WHERE id = ?`
-        : `INSERT INTO properties (${columns.join()}) VALUES (${columns.map(() => "?").join()})`;
-      getDb().prepare(sql).run(...Object.values(row), ...(existing ? [propertyId] : []));
+  // Satu batch: tersimpan semua, atau tidak sama sekali
+  await (await getDb()).batch([save, ...images.statements], "write");
 
-      return syncImages(form, propertyId, files);
-    });
-  } catch (error) {
-    await deleteUploads(files); // jangan tinggalkan file yatim bila penyimpanan gagal
-    throw error;
-  }
-
-  // File lama baru dihapus setelah transaksi berhasil
-  await deleteFilesOf(removed);
+  await deleteUploads(images.removed); // file lama baru dihapus setelah data berhasil disimpan
   return findAdmin(propertyId);
 }
 
-/** Mengembalikan foto yang dihapus. */
-function syncImages(form: FormData, propertyId: string, files: string[]): ImageRow[] {
-  const db = getDb();
+/** Menyusun perubahan foto: hapus, tambah, urutkan, dan tentukan cover. */
+async function planImages(form: FormData, propertyId: string) {
+  const added = form.getAll("images[]").map(String);
+  if (added.length > MAX_NEW_IMAGES) throw invalid("images", `Maksimal ${MAX_NEW_IMAGES} foto baru sekali simpan.`);
+  if (!added.every(isUpload)) throw invalid("images", "Foto tidak valid.");
+
+  const current = await imagesOf([propertyId]);
   const deletedIds = form.getAll("deleted_images[]").map(Number);
-  const removed = imagesOf([propertyId]).filter((image) => deletedIds.includes(image.id));
-  removed.forEach((image) => db.prepare("DELETE FROM property_images WHERE id = ?").run(image.id));
+  const removed = current.filter((image) => deletedIds.includes(image.id));
 
-  const lastOrder = Math.max(-1, ...imagesOf([propertyId]).map((image) => image.order));
-  const insert = db.prepare('INSERT INTO property_images (property_id, image_url, "order") VALUES (?, ?, ?)');
-  const createdIds = files.map((file, i) => Number(insert.run(propertyId, file, lastOrder + 1 + i).lastInsertRowid));
-
-  // Isi image_order[]: id foto lama, atau "new:N" untuk foto ke-N yang baru diunggah
-  const reorder = db.prepare('UPDATE property_images SET "order" = ? WHERE id = ? AND property_id = ?');
-  form.getAll("image_order[]").map(String).forEach((ref, order) => {
-    const imageId = ref.startsWith("new:") ? createdIds[Number(ref.slice(4))] : Number(ref);
-    if (Number.isSafeInteger(imageId)) reorder.run(order, imageId, propertyId);
-  });
+  // `ref` memakai bentuk yang sama dengan image_order[]: id foto lama, atau "new:N" untuk images[N]
+  const images: { ref: string; url: string; id?: number; wasCover?: boolean }[] = [
+    ...current
+      .filter((image) => !removed.includes(image))
+      .map((image) => ({ ref: String(image.id), url: image.image_url, id: image.id, wasCover: !!image.is_cover })),
+    ...added.map((url, i) => ({ ref: `new:${i}`, url })),
+  ];
+  const order = form.getAll("image_order[]").map(String);
+  const position = (ref: string) => (order.includes(ref) ? order.indexOf(ref) : order.length);
+  images.sort((a, b) => position(a.ref) - position(b.ref));
 
   // Selalu tepat satu cover: pilihan admin, cover lama, atau foto pertama
-  const images = imagesOf([propertyId]);
-  const newCover = form.get("cover_new_index");
   const cover =
-    images.find((image) => newCover !== null && image.id === createdIds[Number(newCover)]) ??
-    images.find((image) => image.id === Number(form.get("cover_image_id"))) ??
-    images.find((image) => image.is_cover) ??
+    images.find((image) => image.ref === `new:${form.get("cover_new_index")}`) ??
+    images.find((image) => image.ref === form.get("cover_image_id")) ??
+    images.find((image) => image.wasCover) ??
     images[0];
-  if (cover) db.prepare("UPDATE property_images SET is_cover = (id = ?) WHERE property_id = ?").run(cover.id, propertyId);
 
-  return removed;
+  const statements: InStatement[] = [
+    ...removed.map((image) => ({ sql: "DELETE FROM property_images WHERE id = ?", args: [image.id] })),
+    ...images.map((image, i) =>
+      image.id
+        ? { sql: 'UPDATE property_images SET "order" = ?, is_cover = ? WHERE id = ?', args: [i, image === cover ? 1 : 0, image.id] }
+        : {
+            sql: 'INSERT INTO property_images (property_id, image_url, "order", is_cover) VALUES (?, ?, ?, ?)',
+            args: [propertyId, image.url, i, image === cover ? 1 : 0],
+          },
+    ),
+  ];
+  return { statements, removed: removed.map((image) => image.image_url) };
 }
 
-const deleteFilesOf = (images: ImageRow[]) =>
-  deleteUploads(images.map((image) => image.image_url).filter((url) => !isExternal(url)));
-
 /** Ubah cepat dari tabel: status, unggulan, tayang/draf. */
-export function quickUpdate(id: string, input: Record<string, unknown>): AdminProperty {
-  findRow(id);
+export async function quickUpdate(id: string, input: Record<string, unknown>): Promise<AdminProperty> {
+  await findRow(id);
   const changes: Row = {};
 
   if (input.status !== undefined) {
@@ -351,28 +366,33 @@ export function quickUpdate(id: string, input: Record<string, unknown>): AdminPr
 
   if (Object.keys(changes).length) {
     changes.updated_at = new Date().toISOString();
-    getDb()
-      .prepare(`UPDATE properties SET ${Object.keys(changes).map((column) => `${column} = ?`).join()} WHERE id = ?`)
-      .run(...Object.values(changes), id);
+    const columns = Object.keys(changes).map((column) => `${column} = ?`).join();
+    await query(`UPDATE properties SET ${columns} WHERE id = ?`, [...Object.values(changes), id]);
   }
   return findAdmin(id);
 }
 
-export function trashProperty(id: string) {
-  findRow(id);
-  getDb().prepare("UPDATE properties SET deleted_at = ? WHERE id = ?").run(new Date().toISOString(), id);
+export async function trashProperty(id: string) {
+  await findRow(id);
+  await query("UPDATE properties SET deleted_at = ? WHERE id = ?", [new Date().toISOString(), id]);
 }
 
-export function restoreProperty(id: string): AdminProperty {
-  findRow(id, true);
-  getDb().prepare("UPDATE properties SET deleted_at = NULL WHERE id = ?").run(id);
+export async function restoreProperty(id: string): Promise<AdminProperty> {
+  await findRow(id, true);
+  await query("UPDATE properties SET deleted_at = NULL WHERE id = ?", [id]);
   return findAdmin(id);
 }
 
 /** Hanya dari tempat sampah, supaya listing aktif tidak terhapus permanen dalam satu langkah. */
 export async function deleteForever(id: string) {
-  findRow(id, true);
-  const images = imagesOf([id]);
-  getDb().prepare("DELETE FROM properties WHERE id = ?").run(id);
-  await deleteFilesOf(images);
+  await findRow(id, true);
+  const images = await imagesOf([id]);
+  await (await getDb()).batch(
+    [
+      { sql: "DELETE FROM property_images WHERE property_id = ?", args: [id] },
+      { sql: "DELETE FROM properties WHERE id = ?", args: [id] },
+    ],
+    "write",
+  );
+  await deleteUploads(images.map((image) => image.image_url));
 }

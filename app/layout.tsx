@@ -14,9 +14,13 @@ const serifFont = Playfair_Display({
   subsets: ["latin"],
 });
 
+const vercelDomain = process.env.VERCEL_PROJECT_PRODUCTION_URL;
+const SITE_URL =
+  process.env.NEXT_PUBLIC_SITE_URL || (vercelDomain ? `https://${vercelDomain}` : "http://localhost:3000");
+
 export const metadata: Metadata = {
   // Alamat lengkap untuk foto pratinjau saat link dibagikan
-  metadataBase: new URL(process.env.NEXT_PUBLIC_SITE_URL || "http://localhost:3000"),
+  metadataBase: new URL(SITE_URL),
   title: "Kane Property Bali | Premium Real Estate Agency",
   description: "Eksplorasi properti premium, villa mewah, apartemen, dan tanah dijual/disewa di Bali dengan keindahan estetika tradisional Jepang minimalis.",
 };

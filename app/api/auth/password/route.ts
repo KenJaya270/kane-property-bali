@@ -3,7 +3,7 @@ import { api, rateLimit, readJson } from "@/lib/http";
 
 export const PUT = api(async (request: Request) => {
   const user = await requireAdmin();
-  rateLimit(request, "password");
+  await rateLimit(request, "password");
   await changePassword(user, await readJson(request));
   return { message: "Kata sandi berhasil diubah." };
 });

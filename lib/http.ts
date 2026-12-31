@@ -1,3 +1,5 @@
+import { getDb } from "@/lib/db";
+
 export class HttpError extends Error {
   constructor(
     public status: number,
@@ -35,18 +37,21 @@ export async function readJson(request: Request): Promise<Record<string, unknown
   return body;
 }
 
-const hits = new Map<string, { count: number; resetAt: number }>();
-
-/** Membatasi percobaan per alamat IP per menit. Dihitung di memori, cukup untuk satu server. */
-export function rateLimit(request: Request, action: string, max = 10) {
-  const now = Date.now();
-  for (const [key, hit] of hits) if (hit.resetAt <= now) hits.delete(key);
-
-  // Alamat terakhir diisi oleh proxy terdekat (nginx/Caddy). Tanpa proxy, nilai ini bisa dipalsukan pengirim
+/** Membatasi percobaan per alamat IP per menit. Dihitung di database karena Vercel menjalankan banyak server. */
+export async function rateLimit(request: Request, action: string, max = 10) {
+  // Alamat terakhir diisi oleh Vercel atau proxy terdekat. Tanpa proxy, nilai ini bisa dipalsukan pengirim
   const ip = request.headers.get("x-forwarded-for")?.split(",").pop()?.trim() ?? "";
-  const key = `${action}:${ip}`;
-  const hit = hits.get(key) ?? { count: 0, resetAt: now + 60_000 };
-  hit.count++;
-  hits.set(key, hit);
-  if (hit.count > max) throw new HttpError(429, "Terlalu banyak percobaan. Coba lagi dalam satu menit.");
+  const now = Date.now();
+  const [, { rows }] = await (await getDb()).batch(
+    [
+      { sql: "DELETE FROM rate_limits WHERE reset_at <= ?", args: [now] },
+      {
+        sql: `INSERT INTO rate_limits (key, count, reset_at) VALUES (?, 1, ?)
+              ON CONFLICT (key) DO UPDATE SET count = count + 1 RETURNING count`,
+        args: [`${action}:${ip}`, now + 60_000],
+      },
+    ],
+    "write",
+  );
+  if (Number(rows[0].count) > max) throw new HttpError(429, "Terlalu banyak percobaan. Coba lagi dalam satu menit.");
 }

@@ -5,8 +5,8 @@ import { getDb } from "../lib/db.ts";
 
 const prompt = createInterface({ input: process.stdin, output: process.stdout });
 const email = (await prompt.question("Email admin: ")).trim();
-const db = getDb();
-const user = db.prepare("SELECT id FROM users WHERE email = ?").get(email) as { id: number } | undefined;
+const db = await getDb();
+const [user] = (await db.execute({ sql: "SELECT id FROM users WHERE email = ?", args: [email] })).rows;
 const name = user ? "" : (await prompt.question("Nama: ")).trim();
 const password = await prompt.question("Kata sandi baru (min. 8 karakter): ");
 prompt.close();
@@ -18,9 +18,14 @@ if (!email.includes("@") || password.length < 8 || bcrypt.truncates(password) ||
 
 const hash = await bcrypt.hash(password, 12);
 if (user) {
-  db.prepare("UPDATE users SET password = ? WHERE id = ?").run(hash, user.id);
-  db.prepare("DELETE FROM sessions WHERE user_id = ?").run(user.id);
+  await db.batch(
+    [
+      { sql: "UPDATE users SET password = ? WHERE id = ?", args: [hash, user.id] },
+      { sql: "DELETE FROM sessions WHERE user_id = ?", args: [user.id] },
+    ],
+    "write",
+  );
 } else {
-  db.prepare("INSERT INTO users (name, email, password) VALUES (?, ?, ?)").run(name, email, hash);
+  await db.execute({ sql: "INSERT INTO users (name, email, password) VALUES (?, ?, ?)", args: [name, email, hash] });
 }
 console.log(user ? "Kata sandi diganti." : "Akun admin dibuat.");

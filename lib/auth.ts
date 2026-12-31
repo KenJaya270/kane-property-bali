@@ -26,14 +26,13 @@ export async function currentUser(): Promise<User | null> {
   const hash = await currentTokenHash();
   if (!hash) return null;
 
-  const row = getDb()
-    .prepare(
-      `SELECT users.id, users.name, users.email FROM sessions
-       JOIN users ON users.id = sessions.user_id
-       WHERE token_hash = ? AND expires_at > ?`,
-    )
-    .get(hash, new Date().toISOString()) as unknown as User | undefined;
-  return row ? { ...row } : null;
+  const { rows } = await (await getDb()).execute({
+    sql: `SELECT users.id, users.name, users.email FROM sessions
+          JOIN users ON users.id = sessions.user_id
+          WHERE token_hash = ? AND expires_at > ?`,
+    args: [hash, new Date().toISOString()],
+  });
+  return rows.length ? { id: Number(rows[0].id), name: String(rows[0].name), email: String(rows[0].email) } : null;
 }
 
 /** Wajib dipanggil di awal setiap route /api/admin. */
@@ -44,19 +43,23 @@ export async function requireAdmin(): Promise<User> {
 }
 
 export async function login(request: NextRequest, email: string, password: string) {
-  const db = getDb();
-  const user = db.prepare("SELECT id, password FROM users WHERE email = ?").get(email.trim()) as
-    | { id: number; password: string }
-    | undefined;
-  if (!user || !(await bcrypt.compare(password, user.password))) {
+  const db = await getDb();
+  const { rows } = await db.execute({ sql: "SELECT id, password FROM users WHERE email = ?", args: [email.trim()] });
+  if (!rows.length || !(await bcrypt.compare(password, String(rows[0].password)))) {
     throw invalid("email", "Email atau kata sandi salah.");
   }
 
   const token = randomBytes(32).toString("base64url");
   const now = Date.now();
-  db.prepare("DELETE FROM sessions WHERE expires_at <= ?").run(new Date(now).toISOString());
-  db.prepare("INSERT INTO sessions (token_hash, user_id, expires_at) VALUES (?, ?, ?)").run(
-    hashToken(token), user.id, new Date(now + MAX_AGE * 1000).toISOString(),
+  await db.batch(
+    [
+      { sql: "DELETE FROM sessions WHERE expires_at <= ?", args: [new Date(now).toISOString()] },
+      {
+        sql: "INSERT INTO sessions (token_hash, user_id, expires_at) VALUES (?, ?, ?)",
+        args: [hashToken(token), rows[0].id, new Date(now + MAX_AGE * 1000).toISOString()],
+      },
+    ],
+    "write",
   );
 
   const protocol = request.headers.get("x-forwarded-proto") ?? request.nextUrl.protocol;
@@ -71,16 +74,16 @@ export async function login(request: NextRequest, email: string, password: strin
 
 export async function logout() {
   const hash = await currentTokenHash();
-  if (hash) getDb().prepare("DELETE FROM sessions WHERE token_hash = ?").run(hash);
+  if (hash) await (await getDb()).execute({ sql: "DELETE FROM sessions WHERE token_hash = ?", args: [hash] });
   (await cookies()).delete(COOKIE);
 }
 
 export async function changePassword(user: User, input: Record<string, unknown>) {
   const { current_password: current, password, password_confirmation: confirmation } = input;
-  const db = getDb();
-  const { password: hash } = db.prepare("SELECT password FROM users WHERE id = ?").get(user.id) as { password: string };
+  const db = await getDb();
+  const { rows } = await db.execute({ sql: "SELECT password FROM users WHERE id = ?", args: [user.id] });
 
-  if (typeof current !== "string" || !(await bcrypt.compare(current, hash))) {
+  if (typeof current !== "string" || !(await bcrypt.compare(current, String(rows[0].password)))) {
     throw invalid("current_password", "Kata sandi saat ini salah.");
   }
   if (typeof password !== "string" || password.length < 8) {
@@ -90,7 +93,13 @@ export async function changePassword(user: User, input: Record<string, unknown>)
   if (password !== confirmation) throw invalid("password", "Konfirmasi kata sandi tidak cocok.");
   if (password === current) throw invalid("password", "Kata sandi baru harus berbeda dari yang lama.");
 
-  db.prepare("UPDATE users SET password = ? WHERE id = ?").run(await bcrypt.hash(password, 12), user.id);
-  // Keluarkan semua perangkat lain
-  db.prepare("DELETE FROM sessions WHERE user_id = ? AND token_hash <> ?").run(user.id, (await currentTokenHash()) ?? "");
+  const hash = await bcrypt.hash(password, 12);
+  await db.batch(
+    [
+      { sql: "UPDATE users SET password = ? WHERE id = ?", args: [hash, user.id] },
+      // Keluarkan semua perangkat lain
+      { sql: "DELETE FROM sessions WHERE user_id = ? AND token_hash <> ?", args: [user.id, (await currentTokenHash()) ?? ""] },
+    ],
+    "write",
+  );
 }

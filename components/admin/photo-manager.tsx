@@ -13,7 +13,8 @@ export interface Photo {
 }
 
 const ACCEPTED = ["image/jpeg", "image/png", "image/webp", "image/gif"];
-const MAX_SIZE = 5 * 1024 * 1024;
+const MAX_SIZE = 20 * 1024 * 1024; // diperkecil dulu sebelum dikirim (utils/photo.ts)
+const MAX_GIF = 4 * 1024 * 1024; // GIF dikirim apa adanya
 const MAX_NEW = 20;
 
 /** Selalu ada satu cover selama masih ada foto. */
@@ -26,7 +27,8 @@ export default function PhotoManager({ photos, onChange }: { photos: Photo[]; on
   const addFiles = (files: File[]) => {
     const valid = files.filter((file) => {
       if (!ACCEPTED.includes(file.type)) toast.error(`${file.name}: format harus JPEG, PNG, WEBP, atau GIF.`);
-      else if (file.size > MAX_SIZE) toast.error(`${file.name}: ukuran melebihi 5 MB.`);
+      else if (file.type === "image/gif" && file.size > MAX_GIF) toast.error(`${file.name}: GIF maksimal 4 MB.`);
+      else if (file.size > MAX_SIZE) toast.error(`${file.name}: ukuran melebihi 20 MB.`);
       else return true;
       return false;
     });
@@ -68,7 +70,7 @@ export default function PhotoManager({ photos, onChange }: { photos: Photo[]; on
       >
         <Upload className="h-6 w-6 text-[#C9A648] mx-auto mb-2" />
         <span className="block text-xs font-semibold text-[#1A1A1A]/70">Pilih atau tarik foto ke sini</span>
-        <span className="block text-[11px] text-[#1A1A1A]/50 mt-1">JPEG, PNG, WEBP, GIF. Maks 5 MB per foto</span>
+        <span className="block text-[11px] text-[#1A1A1A]/50 mt-1">JPEG, PNG, WEBP, GIF. Maks 20 MB, foto besar diperkecil otomatis</span>
         <input
           type="file"
           multiple

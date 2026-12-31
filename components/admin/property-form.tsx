@@ -15,6 +15,7 @@ import { fetchApi } from "@/utils/api";
 import {
   AdminProperty, COMPANY, formatPrice, PROPERTY_STATUSES, STATUS_LABEL,
 } from "@/utils/property";
+import { uploadPhoto } from "@/utils/photo";
 import { propertySchema, toNumber } from "@/utils/property-schema";
 import { AdminStats } from "@/components/admin/types";
 
@@ -86,9 +87,34 @@ export default function PropertyForm({ property }: { property?: AdminProperty })
     control, name: ["latitude", "longitude", "price", "price_unit"],
   });
 
+  // Foto yang sudah terunggah tidak dikirim ulang bila penyimpanan perlu dicoba lagi
+  const uploaded = useRef(new Map<string, string>());
+  const [progress, setProgress] = useState("");
+
+  const uploadPhotos = async () => {
+    const pending = photos.filter((photo) => photo.file && !uploaded.current.has(photo.key));
+    let done = 0;
+    const worker = async () => {
+      for (let photo = pending.shift(); photo; photo = pending.shift()) {
+        uploaded.current.set(photo.key, await uploadPhoto(photo.file!));
+        setProgress(`Mengunggah foto ${++done}/${total}`);
+      }
+    };
+    const total = pending.length;
+    if (total) setProgress(`Mengunggah foto 0/${total}`);
+    try {
+      await Promise.all([worker(), worker(), worker()]); // tiga foto sekaligus
+    } finally {
+      setProgress("");
+    }
+  };
+
   const mutation = useMutation({
-    mutationFn: (body: FormData) =>
-      fetchApi<AdminProperty>(property ? `/admin/properties/${property.id}` : "/admin/properties", { method: "POST", body }),
+    mutationFn: async (data: FormOutput) => {
+      await uploadPhotos();
+      const body = toFormData(data);
+      return fetchApi<AdminProperty>(property ? `/admin/properties/${property.id}` : "/admin/properties", { method: "POST", body });
+    },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["admin"] });
       queryClient.invalidateQueries({ queryKey: ["properties"] });
@@ -98,7 +124,7 @@ export default function PropertyForm({ property }: { property?: AdminProperty })
     onError: (error) => toast.error(error.message),
   });
 
-  const onSubmit = (data: FormOutput) => {
+  const toFormData = (data: FormOutput) => {
     const body = new FormData();
 
     // Nilai kosong tetap dikirim, supaya data yang dihapus di form ikut terhapus di database
@@ -107,7 +133,7 @@ export default function PropertyForm({ property }: { property?: AdminProperty })
     let newIndex = 0;
     photos.forEach((photo) => {
       if (photo.file) {
-        body.append("images[]", photo.file);
+        body.append("images[]", uploaded.current.get(photo.key)!);
         body.append("image_order[]", `new:${newIndex}`);
         if (photo.isCover) body.append("cover_new_index", String(newIndex));
         newIndex++;
@@ -120,7 +146,7 @@ export default function PropertyForm({ property }: { property?: AdminProperty })
       .filter((image) => !photos.some((photo) => photo.id === image.id))
       .forEach((image) => body.append("deleted_images[]", String(image.id)));
 
-    mutation.mutate(body);
+    return body;
   };
 
   return (
@@ -138,7 +164,7 @@ export default function PropertyForm({ property }: { property?: AdminProperty })
         </h1>
       </div>
 
-      <form noValidate onSubmit={handleSubmit(onSubmit, () => toast.error("Periksa kembali isian yang ditandai merah."))} className="grid grid-cols-1 lg:grid-cols-3 gap-8">
+      <form noValidate onSubmit={handleSubmit((data) => mutation.mutate(data), () => toast.error("Periksa kembali isian yang ditandai merah."))} className="grid grid-cols-1 lg:grid-cols-3 gap-8">
         {/* Core fields - Left/Center Column */}
         <div className="lg:col-span-2 space-y-6 bg-white border border-[#C9A648]/20 p-6 sm:p-8 rounded-sm shadow-sm">
           <h3 className="text-sm font-bold font-serif text-[#C9A648] uppercase tracking-widest border-b border-[#C9A648]/10 pb-2 mb-4">
@@ -516,7 +542,7 @@ export default function PropertyForm({ property }: { property?: AdminProperty })
             >
               {mutation.isPending ? (
                 <>
-                  Menyimpan <Loader2 className="h-4.5 w-4.5 animate-spin" />
+                  {progress || "Menyimpan"} <Loader2 className="h-4.5 w-4.5 animate-spin" />
                 </>
               ) : (
                 "Simpan Properti"

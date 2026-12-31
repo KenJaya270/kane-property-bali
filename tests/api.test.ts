@@ -13,8 +13,8 @@ const dataDir = mkdtempSync(join(tmpdir(), "kane-test-"));
 const uploads = join(dataDir, "uploads");
 
 process.env.DATA_DIR = dataDir; // harus diisi sebelum lib/db.ts dimuat
-const { getDb } = await import("../lib/db.ts");
-const db = getDb();
+const { openLocal } = await import("../lib/db.ts");
+const db = await openLocal();
 
 const PNG = Buffer.from(
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==", "base64",
@@ -22,9 +22,19 @@ const PNG = Buffer.from(
 const photo = (content: Buffer = PNG) => new File([new Uint8Array(content)], "foto.png", { type: "image/png" });
 
 const server = spawn(process.execPath, ["node_modules/next/dist/bin/next", "start", "-p", String(PORT)], {
-  env: { ...process.env, DATA_DIR: dataDir },
+  // Selalu memakai database sementara, walaupun variabel Turso atau Blob sedang terisi
+  env: { ...process.env, DATA_DIR: dataDir, TURSO_DATABASE_URL: "", BLOB_READ_WRITE_TOKEN: "", BLOB_STORE_ID: "", VERCEL: "" },
   stdio: ["ignore", "ignore", "inherit"],
 });
+
+/** Mengunggah foto lewat API dan mengembalikan rujukannya. */
+async function upload(image: File = photo()) {
+  const body = new FormData();
+  body.append("image", image);
+  const result = await call("/admin/uploads", { method: "POST", body });
+  assert.equal(result.status, 200, result.text);
+  return result.body.ref as string;
+}
 
 let cookie = "";
 let ip = 0;
@@ -58,7 +68,7 @@ function form(overrides: Record<string, unknown> = {}) {
     contact_whatsapp: "628111111", is_featured: "false", is_published: "true", ...overrides,
   };
   for (const [key, value] of Object.entries(fields)) {
-    for (const item of Array.isArray(value) ? value : [value]) body.append(key, item instanceof File ? item : String(item));
+    for (const item of Array.isArray(value) ? value : [value]) body.append(key, String(item));
   }
   return body;
 }
@@ -73,9 +83,10 @@ const names = async (query: string) =>
   (await call(`/properties?${query}`, { guest: true })).body.data.map((p: { name: string }) => p.name);
 
 before(async () => {
-  db.prepare("INSERT INTO users (name, email, password) VALUES ('Admin', 'admin@example.com', ?)").run(
-    bcrypt.hashSync("password", 4),
-  );
+  await db.execute({
+    sql: "INSERT INTO users (name, email, password) VALUES ('Admin', 'admin@example.com', ?)",
+    args: [bcrypt.hashSync("password", 4)],
+  });
   for (let i = 0; i < 60; i++) {
     if (await fetch(`${URL_ROOT}/api/cities`).then((r) => r.ok, () => false)) break;
     await new Promise((resolve) => setTimeout(resolve, 500));
@@ -83,13 +94,17 @@ before(async () => {
   cookie = (await login()).cookie;
 });
 
-beforeEach(() => db.exec("DELETE FROM properties"));
+beforeEach(() => db.batch(["DELETE FROM property_images", "DELETE FROM properties"], "write"));
 
 after(async () => {
   server.kill();
   await new Promise((resolve) => server.once("exit", resolve));
   db.close();
-  rmSync(dataDir, { recursive: true, force: true });
+  try {
+    rmSync(dataDir, { recursive: true, force: true });
+  } catch {
+    // Windows kadang masih mengunci file database; sisanya dibersihkan sistem di folder temp
+  }
 });
 
 test("tamu ditolak di semua route admin", async () => {
@@ -98,7 +113,7 @@ test("tamu ditolak di semua route admin", async () => {
     ["GET", "/admin/stats"], ["GET", "/admin/properties"], ["POST", "/admin/properties"],
     ["GET", `/admin/properties/${id}`], ["POST", `/admin/properties/${id}`], ["PATCH", `/admin/properties/${id}`],
     ["DELETE", `/admin/properties/${id}`], ["POST", `/admin/properties/${id}/restore`],
-    ["DELETE", `/admin/properties/${id}/force`], ["PUT", "/auth/password"],
+    ["DELETE", `/admin/properties/${id}/force`], ["PUT", "/auth/password"], ["POST", "/admin/uploads"],
   ];
   for (const [method, path] of routes) {
     assert.equal((await call(path, { method, guest: true })).status, 401, `${method} ${path}`);
@@ -119,7 +134,7 @@ test("login, cookie, kedaluwarsa, dan logout", async () => {
   assert.equal(await me(), 401);
 
   const expired = await login();
-  db.exec("UPDATE sessions SET expires_at = '2020-01-01T00:00:00.000Z' WHERE rowid = (SELECT max(rowid) FROM sessions)");
+  await db.execute("UPDATE sessions SET expires_at = '2020-01-01T00:00:00.000Z' WHERE rowid = (SELECT max(rowid) FROM sessions)");
   assert.equal((await call("/admin/stats", { guest: true, headers: { Cookie: expired.cookie } })).status, 401);
 });
 
@@ -208,7 +223,7 @@ test("harga tertinggi mengikuti filter", async () => {
 
 test("tambah properti dengan foto dan cover", async () => {
   const property = await create({
-    is_featured: "true", is_published: "false", "images[]": [photo(), photo()], cover_new_index: 1, id: "palsu", slug: "palsu",
+    is_featured: "true", is_published: "false", "images[]": [await upload(), await upload()], cover_new_index: 1, id: "palsu", slug: "palsu",
   });
   assert.equal(property.is_featured, true);
   assert.equal(property.is_published, false);
@@ -229,8 +244,14 @@ test("isian dan file yang salah ditolak tanpa sisa file", async () => {
   assert.ok((await submit({ name: "" })).body.errors.name);
   assert.ok((await submit({ latitude: "-8.5" })).body.errors.longitude);
   assert.equal((await submit({ status: "ngawur" })).status, 422);
-  assert.equal((await submit({ "images[]": [photo(), photo(Buffer.from("<script>"))] })).status, 422);
-  assert.equal((await submit({ "images[]": photo(Buffer.concat([PNG, Buffer.alloc(5 * 1024 * 1024)])) })).status, 422);
+  for (const ref of ["../kane.sqlite", "https://example.com/a.jpg", "https://x.public.blob.vercel-storage.com/lain/a.jpg"]) {
+    assert.equal((await submit({ "images[]": ref })).status, 422, ref);
+  }
+  for (const content of [Buffer.from("<script>"), Buffer.concat([PNG, Buffer.alloc(4 * 1024 * 1024)])]) {
+    const body = new FormData();
+    body.append("image", photo(content));
+    assert.equal((await call("/admin/uploads", { method: "POST", body })).status, 422);
+  }
   assert.equal(readdirSync(uploads).length, files);
   assert.equal((await call("/admin/stats")).body.total, 0);
 });
@@ -244,14 +265,14 @@ test("edit bisa mengosongkan kolom opsional", async () => {
 });
 
 test("foto: urutkan, sisipkan, hapus, dan selalu ada satu cover", async () => {
-  const other = await create({ name: "Lain", "images[]": photo() });
-  const { id, images } = await create({ "images[]": [photo(), photo(), photo()] });
+  const other = await create({ name: "Lain", "images[]": await upload() });
+  const { id, images } = await create({ "images[]": [await upload(), await upload(), await upload()] });
   const [a, b, c] = images;
 
   const { body } = await call(`/admin/properties/${id}`, {
     method: "POST",
     body: form({
-      "images[]": photo(),
+      "images[]": await upload(),
       "deleted_images[]": [a.id, other.images[0].id],
       "image_order[]": [c.id, "new:0", b.id, other.images[0].id],
     }),
@@ -278,7 +299,7 @@ test("ubah cepat hanya menyentuh kolom yang diizinkan", async () => {
 });
 
 test("tempat sampah, pulihkan, dan hapus permanen", async () => {
-  const { id, images } = await create({ "images[]": photo() });
+  const { id, images } = await create({ "images[]": await upload() });
   const url = `/admin/properties/${id}`;
   const file = join(uploads, images[0].image_url.split("/").pop());
 
@@ -292,7 +313,7 @@ test("tempat sampah, pulihkan, dan hapus permanen", async () => {
   await call(url, { method: "DELETE" });
   assert.equal((await call(`${url}/force`, { method: "DELETE" })).status, 200);
   assert.equal(existsSync(file), false);
-  assert.equal((db.prepare("SELECT count(*) AS n FROM property_images").get() as { n: number }).n, 0);
+  assert.equal((await db.execute("SELECT count(*) AS n FROM property_images")).rows[0].n, 0);
 });
 
 test("statistik dashboard", async () => {

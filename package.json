@@ -12,12 +12,15 @@
     "start": "next start",
     "lint": "eslint",
     "test": "node --experimental-strip-types --disable-warning=ExperimentalWarning --test tests/api.test.ts",
-    "admin": "node --experimental-strip-types --disable-warning=ExperimentalWarning scripts/admin.ts"
+    "admin": "node --experimental-strip-types --disable-warning=ExperimentalWarning scripts/admin.ts",
+    "online:push": "node --experimental-strip-types --disable-warning=ExperimentalWarning --env-file=.env.turso scripts/online-push.ts"
   },
   "dependencies": {
     "@hookform/resolvers": "^5.4.0",
+    "@libsql/client": "^0.18.0",
     "@tanstack/react-query": "^5.101.2",
     "@tanstack/react-table": "^8.21.3",
+    "@vercel/blob": "^3.0.1",
     "bcryptjs": "^3.0.3",
     "embla-carousel-autoplay": "^8.6.0",
     "embla-carousel-react": "^8.6.0",

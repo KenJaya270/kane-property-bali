@@ -21,6 +21,6 @@ export const PATCH = api(async (request: Request, { params }: Context) => {
 
 export const DELETE = api(async (_request: Request, { params }: Context) => {
   await requireAdmin();
-  trashProperty((await params).id);
+  await trashProperty((await params).id);
   return { message: "Properti dipindahkan ke tempat sampah." };
 });
