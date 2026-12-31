@@ -5,7 +5,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { usePathname, useRouter } from "next/navigation";
 import { fetchApi } from "@/utils/api";
 import { toast } from "sonner";
-import ToriiLogo from "@/components/torii-logo";
+import Logo from "@/components/logo";
 import Link from "next/link";
 import { Building2, Globe, LayoutDashboard, LogOut, Plus, UserRound, type LucideIcon } from "lucide-react";
 
@@ -48,7 +48,7 @@ export default function AdminShell({ userName, children }: { userName: string; c
   return (
     <div className="min-h-screen bg-[#F2EEE3] text-[#1A1A1A] font-sans">
       <header className="h-20 bg-[#1A1A1A] border-b border-[#C9A648]/30 flex items-center justify-between px-6 sm:px-8">
-        <ToriiLogo light />
+        <Logo />
         <div className="flex items-center gap-4">
           <span className="text-xs font-bold text-[#F2EEE3] uppercase tracking-wider">
             Halo, <span className="text-[#C9A648]">{userName.split(" ")[0]}</span>

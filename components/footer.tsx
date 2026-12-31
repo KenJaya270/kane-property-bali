@@ -1,4 +1,4 @@
-import Image from "next/image";
+import Logo from "@/components/logo";
 import Link from "next/link";
 import Reveal from "@/components/reveal";
 import { COMPANY } from "@/utils/property";
@@ -12,19 +12,7 @@ export default function Footer() {
         <div className="grid grid-cols-1 md:grid-cols-4 gap-8">
           {/* Logo & Description */}
           <div className="md:col-span-2 flex flex-col gap-4">
-            <div className="flex items-center gap-3 select-none">
-              <div className="relative w-12 h-12 rounded-full overflow-hidden border border-[#C9A648]/30 bg-[#1A1A1A]">
-                <Image src="/logo.png" alt="Logo" fill className="object-cover object-center" />
-              </div>
-              <div className="flex flex-col">
-                <span className="text-xl font-bold tracking-[0.25em] leading-none font-serif text-[#F2EEE3]">
-                  KANE
-                </span>
-                <span className="text-[9px] tracking-[0.38em] font-medium mt-1 leading-none font-sans text-[#C9A648]">
-                  PROPERTY BALI
-                </span>
-              </div>
-            </div>
+            <Logo />
             <p className="text-xs leading-relaxed max-w-sm text-[#F2EEE3]/65 mt-2">
               Menghadirkan esensi kemewahan yang tenang dan keindahan zen minimalis ke dalam pasar real estate Bali. Kami memfasilitasi transaksi properti eksklusif dengan komitmen kejujuran dan layanan premium.
             </p>

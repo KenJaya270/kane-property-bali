@@ -1,21 +1,13 @@
 import Link from "next/link";
-import Image from "next/image";
+import Logo from "@/components/logo";
 import { COMPANY, waLink } from "@/utils/property";
 
 export default function Navbar() {
   return (
     <header className="bg-[#1A1A1A] border-b border-[#C9A648]/30 sticky top-0 z-50 shadow-md">
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-20 flex items-center justify-between gap-4">
-        <Link href="/" className="flex items-center gap-3">
-          <span className="relative shrink-0 w-12 h-12 rounded-full overflow-hidden border border-[#C9A648]/30">
-            <Image src="/logo.png" alt="" fill sizes="48px" className="object-cover object-center" />
-          </span>
-          <span className="flex flex-col">
-            <span className="text-xl font-bold tracking-[0.25em] leading-none font-serif text-[#F2EEE3]">KANE</span>
-            <span className="text-[9px] tracking-[0.3em] sm:tracking-[0.38em] font-medium mt-1.5 leading-none text-[#C9A648] whitespace-nowrap">
-              PROPERTY BALI
-            </span>
-          </span>
+        <Link href="/">
+          <Logo />
         </Link>
 
         <a

@@ -6,7 +6,7 @@ import { zodResolver } from "@hookform/resolvers/zod";
 import * as zod from "zod";
 import { fetchApi } from "@/utils/api";
 import { toast } from "sonner";
-import ToriiLogo from "@/components/torii-logo";
+import Logo from "@/components/logo";
 import { Eye, EyeOff, Loader2, Lock, Mail } from "lucide-react";
 import { useRouter } from "next/navigation";
 
@@ -66,7 +66,7 @@ export default function LoginForm() {
       <div className="bg-[#1A1A1A] border border-[#C9A648]/30 max-w-md w-full p-8 rounded-sm shadow-2xl relative z-10">
         {/* Header Logo */}
         <div className="flex flex-col items-center mb-8 pb-6 border-b border-[#C9A648]/20">
-          <ToriiLogo light />
+          <Logo />
           <h2 className="text-xs font-bold tracking-[0.3em] text-[#C9A648] uppercase mt-4 font-serif">
             PORTAL ADMINISTRATOR
           </h2>

@@ -95,13 +95,13 @@ export function openTurso(): Client {
 }
 
 // Disimpan di globalThis supaya koneksi tidak dibuka ulang setiap kode berubah saat `npm run dev`
-const cache = globalThis as { kaneDb?: Promise<Client> };
+const cache = globalThis as { dbClient?: Promise<Client> };
 
 export function getDb(): Promise<Client> {
   // Disk di Vercel tidak permanen, jadi di sana wajib memakai Turso
   const useTurso = process.env.TURSO_DATABASE_URL || process.env.VERCEL;
-  return (cache.kaneDb ??= (async () => (useTurso ? openTurso() : openLocal()))().catch((error) => {
-    cache.kaneDb = undefined; // coba lagi di permintaan berikutnya
+  return (cache.dbClient ??= (async () => (useTurso ? openTurso() : openLocal()))().catch((error) => {
+    cache.dbClient = undefined; // coba lagi di permintaan berikutnya
     throw error;
   }));
 }
